@@ -2,11 +2,11 @@
 # md2pdf: make a PDF from a Markdown file.  A single file: the converter is
 # the Python program in the here document below.
 #	usage: md2pdf file.md [file.pdf]
-# Needs python3 (a private environment with markdown-it-py and pypdf is made
-# once in ~/.cache/md2pdf) and Chrome or Chromium to print (CHROME=path
-# overrides).  The PDF starts with a table of contents of the ## and ###
-# headings, with links and page numbers, and has the same headings as
-# bookmarks.
+# Needs python3; a private environment with markdown-it-py and WeasyPrint
+# is made once in ~/.cache/md2pdf (WeasyPrint needs the Pango library, e.g.
+# Homebrew's or the system's pango).  The PDF starts with a table
+# of contents of the ## and ### headings, with links and page numbers, has
+# page numbers at the foot, and the headings as bookmarks.
 set -e
 [ -n "$1" ] || { echo 'usage: md2pdf file.md [file.pdf]' >&2; exit 2; }
 out=${2:-${1%.*}.pdf}
@@ -14,13 +14,13 @@ env="$HOME/.cache/md2pdf"
 if [ ! -x "$env/bin/python" ]; then
 	python3 -m venv "$env"
 fi
-if ! "$env/bin/python" -c 'import markdown_it, mdit_py_plugins, pypdf' 2>/dev/null; then
-	"$env/bin/pip" -q --disable-pip-version-check install markdown-it-py mdit-py-plugins pypdf
+if ! "$env/bin/python" -c 'import markdown_it, mdit_py_plugins, weasyprint' 2>/dev/null; then
+	"$env/bin/pip" -q --disable-pip-version-check install markdown-it-py mdit-py-plugins weasyprint
 fi
 exec "$env/bin/python" - "$1" "$out" <<'EOF'
-import html as htmlmod, os, re, shutil, subprocess, sys, tempfile, unicodedata
+import html as htmlmod, os, re, sys
 from markdown_it import MarkdownIt
-from pypdf import PdfReader
+from weasyprint import HTML
 from mdit_py_plugins.anchors import anchors_plugin
 
 
@@ -31,7 +31,8 @@ def slug(title):
 	return s.replace(' ', '-')
 
 CSS = """
-@page { size: A4; margin: 18mm 16mm; }
+@page { size: A4; margin: 18mm 16mm;
+	@bottom-center { content: counter(page); font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; font-size: 9pt; color: #666; } }
 body { font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; font-size: 10.5pt;
 	line-height: 1.45; color: #1a1a1a; }
 h1 { font-size: 22pt; border-bottom: 2px solid #345; padding-bottom: 4px; }
@@ -57,20 +58,10 @@ nav.toc ul { list-style: none; padding: 0; margin: 0; }
 nav.toc li { margin: 0.15em 0; }
 nav.toc li.l3 { padding-left: 1.6em; font-size: 9.5pt; }
 nav.toc li.l2 { margin-top: 0.45em; font-weight: bold; }
-nav.toc a { display: flex; align-items: baseline; color: #1a1a1a; }
-nav.toc a .dots { flex: 1; border-bottom: 1px dotted #999; margin: 0 0.4em; }
+nav.toc a { color: #1a1a1a; }
+nav.toc a::after { content: leader('.') target-counter(attr(href), page); }
 nav.toc code { background: none; padding: 0; }
 """
-
-def find_chrome():
-	if os.environ.get('CHROME'):
-		return os.environ['CHROME']
-	for c in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser',
-			'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'):
-		p = shutil.which(c) or (c if os.path.exists(c) else None)
-		if p:
-			return p
-	sys.exit('md2pdf: Chrome or Chromium not found (set CHROME)')
 
 def headings(md, text):
 	"""The ## and ### headings, as (level, id, html, plain text)."""
@@ -83,44 +74,13 @@ def headings(md, text):
 			hs.append((int(t.tag[1]), t.attrGet('id'), md.renderer.render(inl.children, md.options, {}), plain))
 	return hs
 
-def toc_html(hs, pages):
+def toc_html(hs):
+	"""WeasyPrint fills in each entry's page number (target-counter in the CSS)."""
 	items = []
-	for (lvl, hid, h, _), pg in zip(hs, pages):
-		items.append('<li class="l%d"><a href="#%s"><span>%s</span><span class="dots"></span>'
-			'<span>%s</span></a></li>' % (lvl, hid, h, pg))
+	for lvl, hid, h, _ in hs:
+		items.append('<li class="l%d"><a href="#%s">%s</a></li>'
+			% (lvl, hid, h))
 	return '<nav class="toc"><h2>Contents</h2><ul>%s</ul></nav>' % ''.join(items)
-
-def squash(s):
-	# NFKC undoes the ligatures (ﬀ, ﬁ) Chrome puts in the PDF's text
-	return re.sub(r'\s+', '', unicodedata.normalize('NFKC', s))
-
-def find_pages(pdf, hs):
-	"""Where each heading starts in the PDF: the TOC ends on the page with
-	the last entry, and the headings come after it, in order."""
-	texts = [squash(p.extract_text() or '') for p in PdfReader(pdf).pages]
-	keys = [squash(h[3]) for h in hs]
-	start = 0
-	while start < len(texts) and keys[-1] not in texts[start]:
-		start += 1
-	pages, p = [], start + 1
-	for k in keys:
-		q = p
-		while q < len(texts) and k not in texts[q]:
-			q += 1
-		if q == len(texts):
-			print('md2pdf: page of heading not found:', k, file=sys.stderr)
-			pages.append('')
-		else:
-			pages.append(str(q + 1))
-			p = q
-	return pages
-
-def chrome_pdf(html, out, d):
-	h = os.path.join(d, 'guia.html')
-	open(h, 'w', encoding='utf-8').write(html)
-	subprocess.run([find_chrome(), '--headless', '--disable-gpu', '--no-sandbox',
-		'--no-pdf-header-footer', '--generate-pdf-document-outline',
-		'--print-to-pdf=' + out, 'file://' + h], check=True, capture_output=True)
 
 def main():
 	src, out = sys.argv[1], os.path.abspath(sys.argv[2])
@@ -130,26 +90,15 @@ def main():
 	hs = headings(md, text)
 	m = re.search(r'^#\s+(.+)$', text, re.M)
 	title = m.group(1).strip() if m else os.path.basename(src)
-	# relative links and images are relative to the Markdown file
-	base = 'file://' + os.path.dirname(os.path.abspath(src)) + '/'
-	def page(toc):
+	if hs:
 		# the contents go after the title and its introduction, before the first ##
-		b = body
-		if toc:
-			i = b.find('<h2')
-			b = b[:i] + toc + b[i:] if i >= 0 else b + toc
-		return ('<!doctype html><html><head><meta charset="utf-8"><base href="%s">'
-			'<title>%s</title><style>%s</style></head><body>%s</body></html>'
-			% (base, htmlmod.escape(title), CSS, b))
-	d = tempfile.mkdtemp()
-	if not hs:
-		chrome_pdf(page(''), out, d)
-	else:
-		# first pass with placeholder numbers to learn the pages, then the real one
-		tmp = os.path.join(d, 'pass1.pdf')
-		chrome_pdf(page(toc_html(hs, ['00'] * len(hs))), tmp, d)
-		chrome_pdf(page(toc_html(hs, find_pages(tmp, hs))), out, d)
-	shutil.rmtree(d, ignore_errors=True)
+		i = body.find('<h2')
+		body = body[:i] + toc_html(hs) + body[i:]
+	html = ('<!doctype html><html><head><meta charset="utf-8">'
+		'<title>%s</title><style>%s</style></head><body>%s</body></html>'
+		% (htmlmod.escape(title), CSS, body))
+	# relative links and images are relative to the Markdown file
+	HTML(string=html, base_url=os.path.dirname(os.path.abspath(src)) + '/').write_pdf(out)
 	print('wrote', out)
 
 main()

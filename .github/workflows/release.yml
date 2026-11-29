@@ -38,7 +38,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: install guide (PDF)
         run: |
-          pip install -q markdown-it-py mdit-py-plugins
+          sudo apt-get install -y -q libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core
+          pip install -q markdown-it-py mdit-py-plugins weasyprint
           v=$(python3 -c 'import pasclib; print(pasclib.VERSION)')
           mkdir -p pdfdocs
           python3 packaging/docs/build-pdf.py INSTALAR.md pdfdocs/INSTALAR.pdf
