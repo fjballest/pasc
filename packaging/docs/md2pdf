@@ -2,19 +2,25 @@
 # md2pdf: make a PDF from a Markdown file.  A single file: the converter is
 # the Python program in the here document below.
 #	usage: md2pdf file.md [file.pdf]
-# Needs python3 (a private environment with markdown-it-py is made once in
-# ~/.cache/md2pdf) and Chrome or Chromium to print (CHROME=path overrides).
+# Needs python3 (a private environment with markdown-it-py and pypdf is made
+# once in ~/.cache/md2pdf) and Chrome or Chromium to print (CHROME=path
+# overrides).  The PDF starts with a table of contents of the ## and ###
+# headings, with links and page numbers, and has the same headings as
+# bookmarks.
 set -e
 [ -n "$1" ] || { echo 'usage: md2pdf file.md [file.pdf]' >&2; exit 2; }
 out=${2:-${1%.*}.pdf}
 env="$HOME/.cache/md2pdf"
 if [ ! -x "$env/bin/python" ]; then
 	python3 -m venv "$env"
-	"$env/bin/pip" -q --disable-pip-version-check install markdown-it-py mdit-py-plugins
+fi
+if ! "$env/bin/python" -c 'import markdown_it, mdit_py_plugins, pypdf' 2>/dev/null; then
+	"$env/bin/pip" -q --disable-pip-version-check install markdown-it-py mdit-py-plugins pypdf
 fi
 exec "$env/bin/python" - "$1" "$out" <<'EOF'
-import os, re, shutil, subprocess, sys, tempfile
+import html as htmlmod, os, re, shutil, subprocess, sys, tempfile, unicodedata
 from markdown_it import MarkdownIt
+from pypdf import PdfReader
 from mdit_py_plugins.anchors import anchors_plugin
 
 
@@ -45,6 +51,15 @@ hr { border: none; border-top: 1px solid #ccc; margin: 1.5em 0; }
 li { margin: 0.2em 0; }
 img { max-width: 100%; border: 1px solid #ccc; }
 figure, p:has(> img) { page-break-inside: avoid; }
+nav.toc { page-break-after: always; }
+nav.toc h2 { border: none; margin-top: 1em; }
+nav.toc ul { list-style: none; padding: 0; margin: 0; }
+nav.toc li { margin: 0.15em 0; }
+nav.toc li.l3 { padding-left: 1.6em; font-size: 9.5pt; }
+nav.toc li.l2 { margin-top: 0.45em; font-weight: bold; }
+nav.toc a { display: flex; align-items: baseline; color: #1a1a1a; }
+nav.toc a .dots { flex: 1; border-bottom: 1px dotted #999; margin: 0 0.4em; }
+nav.toc code { background: none; padding: 0; }
 """
 
 def find_chrome():
@@ -57,24 +72,84 @@ def find_chrome():
 			return p
 	sys.exit('md2pdf: Chrome or Chromium not found (set CHROME)')
 
+def headings(md, text):
+	"""The ## and ### headings, as (level, id, html, plain text)."""
+	toks = md.parse(text)
+	hs = []
+	for i, t in enumerate(toks):
+		if t.type == 'heading_open' and t.tag in ('h2', 'h3'):
+			inl = toks[i + 1]
+			plain = ''.join(c.content for c in inl.children if c.type in ('text', 'code_inline'))
+			hs.append((int(t.tag[1]), t.attrGet('id'), md.renderer.render(inl.children, md.options, {}), plain))
+	return hs
+
+def toc_html(hs, pages):
+	items = []
+	for (lvl, hid, h, _), pg in zip(hs, pages):
+		items.append('<li class="l%d"><a href="#%s"><span>%s</span><span class="dots"></span>'
+			'<span>%s</span></a></li>' % (lvl, hid, h, pg))
+	return '<nav class="toc"><h2>Contents</h2><ul>%s</ul></nav>' % ''.join(items)
+
+def squash(s):
+	# NFKC undoes the ligatures (ﬀ, ﬁ) Chrome puts in the PDF's text
+	return re.sub(r'\s+', '', unicodedata.normalize('NFKC', s))
+
+def find_pages(pdf, hs):
+	"""Where each heading starts in the PDF: the TOC ends on the page with
+	the last entry, and the headings come after it, in order."""
+	texts = [squash(p.extract_text() or '') for p in PdfReader(pdf).pages]
+	keys = [squash(h[3]) for h in hs]
+	start = 0
+	while start < len(texts) and keys[-1] not in texts[start]:
+		start += 1
+	pages, p = [], start + 1
+	for k in keys:
+		q = p
+		while q < len(texts) and k not in texts[q]:
+			q += 1
+		if q == len(texts):
+			print('md2pdf: page of heading not found:', k, file=sys.stderr)
+			pages.append('')
+		else:
+			pages.append(str(q + 1))
+			p = q
+	return pages
+
+def chrome_pdf(html, out, d):
+	h = os.path.join(d, 'guia.html')
+	open(h, 'w', encoding='utf-8').write(html)
+	subprocess.run([find_chrome(), '--headless', '--disable-gpu', '--no-sandbox',
+		'--no-pdf-header-footer', '--generate-pdf-document-outline',
+		'--print-to-pdf=' + out, 'file://' + h], check=True, capture_output=True)
+
 def main():
 	src, out = sys.argv[1], os.path.abspath(sys.argv[2])
 	text = open(src, encoding='utf-8').read()
 	md = MarkdownIt('commonmark').enable('table').use(anchors_plugin, max_level=3, slug_func=slug)
 	body = md.render(text)
+	hs = headings(md, text)
 	m = re.search(r'^#\s+(.+)$', text, re.M)
 	title = m.group(1).strip() if m else os.path.basename(src)
 	# relative links and images are relative to the Markdown file
 	base = 'file://' + os.path.dirname(os.path.abspath(src)) + '/'
-	html = ('<!doctype html><html><head><meta charset="utf-8"><base href="%s">'
-		'<title>%s</title><style>%s</style></head><body>%s</body></html>'
-		% (base, title, CSS, body))
+	def page(toc):
+		# the contents go after the title and its introduction, before the first ##
+		b = body
+		if toc:
+			i = b.find('<h2')
+			b = b[:i] + toc + b[i:] if i >= 0 else b + toc
+		return ('<!doctype html><html><head><meta charset="utf-8"><base href="%s">'
+			'<title>%s</title><style>%s</style></head><body>%s</body></html>'
+			% (base, htmlmod.escape(title), CSS, b))
 	d = tempfile.mkdtemp()
-	h = os.path.join(d, 'guia.html')
-	open(h, 'w', encoding='utf-8').write(html)
-	subprocess.run([find_chrome(), '--headless', '--disable-gpu', '--no-sandbox',
-		'--no-pdf-header-footer', '--print-to-pdf=' + out, 'file://' + h],
-		check=True, capture_output=True)
+	if not hs:
+		chrome_pdf(page(''), out, d)
+	else:
+		# first pass with placeholder numbers to learn the pages, then the real one
+		tmp = os.path.join(d, 'pass1.pdf')
+		chrome_pdf(page(toc_html(hs, ['00'] * len(hs))), tmp, d)
+		chrome_pdf(page(toc_html(hs, find_pages(tmp, hs))), out, d)
+	shutil.rmtree(d, ignore_errors=True)
 	print('wrote', out)
 
 main()

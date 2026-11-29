@@ -864,7 +864,11 @@ python3 packaging/smoke_pascdb.py python3 pascdb.py tests/features/stack1.p
   needs a token with the `workflow` scope (`gh auth git-credential`).
 * **Documents**: `packaging/docs/md2pdf file.md` turns any Markdown file
   into a PDF (a single shell script; it makes a private Python venv with
-  markdown-it-py once and prints with headless Chrome). `docs/build.sh`
+  markdown-it-py and pypdf once and prints with headless Chrome). The PDF
+  starts with a table of contents of the `##` and `###` headings, with
+  links and page numbers: md2pdf prints twice, and reads the first PDF's
+  text to find the page where each heading starts. The headings are also
+  the PDF's bookmarks. `docs/build.sh`
   regenerates this document's and the user guide's PDFs, and
   `docs/shots.py` regenerates the pascdb captures in `docs/img` from the
   example programs in `docs/examples`.
