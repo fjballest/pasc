@@ -4,3 +4,6 @@ build/
 dist/
 *.spec
 guide
+GPATH
+GRTAGS
+GTAGS
