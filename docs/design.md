@@ -49,7 +49,6 @@ Two rules shaped everything:
 |---|---|
 | `pasc.py` | command-line driver of pasc |
 | `pascdb.py` | command-line driver of pascdb |
-| `pasgrade.py` | first pass at grading a directory of programs (runs `pasc.py`) |
 | `pasc`, `pascdb`, `pasc.bat`, `pascdb.bat` | launchers to run from a checkout |
 | `pasclib/__init__.py` | `VERSION` (the one place the version is set) |
 | `pasclib/lexer.py` | source text to tokens |
@@ -844,9 +843,8 @@ python3 packaging/smoke_pascdb.py python3 pascdb.py tests/features/stack1.p
 ## 16. Packaging, releases and documentation
 
 * **Local install** (Francisco's Mac): `packaging/install-local.sh`
-  copies the checkout to `~/.local/lib/pasc` and writes `pasc` and
-  `pascdb` launchers to `/usr/local/bin` (or `~/.local/bin`). Run it
-  after each change.
+  copies the checkout to `~/lib/pasc` and writes `pasc` and `pascdb`
+  launchers to `~/bin`. Run it after each change.
 * **Installers**: `.github/workflows/release.yml` runs on tags `v*` (or
   by hand). Jobs: `test`; `docs` (INSTALAR.pdf from INSTALAR.md with
   `packaging/docs/build-pdf.py`); `windows` (PyInstaller one-dir builds of

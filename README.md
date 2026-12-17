@@ -238,29 +238,6 @@ chosen speed, and **Continuar** runs to the next breakpoint or the end.
 with extra LINE instructions); pasc itself does not need pascdb. It needs
 only Python and a browser, and the installers include it.
 
-## pasgrade: a first pass at grading (teachers only)
-
-`pasgrade` lives in this repository but is left out of the releases
-(`.gitattributes`); install it with `packaging/install-local.sh`.
-
-```
-pasgrade [-t secs] [-i datos.txt] [-r result.txt] [-o NOTAS.pasgrade] [-p] [-z] dir
-```
-
-compiles and runs every `NAME.p` in `dir` and writes `NOTAS.pasgrade` (never
-`NOTAS`), tab separated, with the columns `nota clean burr works modok comp
-warn who`. `comp` is `y`, `r` (only compiles with `pasc -R`: valid Pascal
-that breaks the course rules) or `n`; `warn` says whether there are
-warnings. Each program runs in a scratch directory with the input file as
-`datos.txt` and as standard input, under `pasc --datos` (so whatever file
-name it opens, it reads `datos.txt`), and is stopped after `secs` seconds
-(endless loop). Its messages and output go to `NAME.p.out`. If `result.txt`
-exists, `works` is `y` when each of its lines appears in the output, in
-order, ignoring blank space, empty lines and case (`-p`: punctuation too),
-`m` when only its words appear in order, mixed with other text, and `n`
-otherwise. `-z` runs with zeroed memory, as fpc. The other columns are for
-the teacher.
-
 ## Semantics
 
 Programs behave as if built by fpc 3.2 for a 64-bit target with

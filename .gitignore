@@ -4,6 +4,7 @@ build/
 dist/
 *.spec
 guide
+grading/
 GPATH
 GRTAGS
 GTAGS
