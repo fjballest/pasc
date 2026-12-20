@@ -979,7 +979,8 @@ python3 packaging/smoke_pascdb.py python3 pascdb.py tests/features/stack1.p
 * **Notes**: each change gets a note in `RELNOTES`, the newest first,
   indented by a tab.
 * **Documents**: `docs/build.sh` makes this document's and the user guide's
-  PDFs with `bin/md2pdf` (`bin/README.md`). `docs/shots.py`
+  PDFs with `bin/md2pdf` (`bin/README.md`), the guide's with `-n`, as only
+  this document has links to the source. `docs/shots.py`
   takes the pascdb captures in `docs/img/` (its `SHOTS`) of the programs in
   `docs/examples/`.
 * **Source links**: write the names of files and Python defs, classes and

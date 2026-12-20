@@ -1,5 +1,5 @@
 #!/bin/sh
-# md2pdf [file.md | dir]...	or	md2pdf file.md file.pdf
+# md2pdf [-n] [file.md | dir]...	or	md2pdf [-n] file.md file.pdf
 #
 # make PDFs from Markdown: each file.md gives file.pdf next to it, and a dir
 # gives a PDF for each *.md in it. With no arguments, the .md files of ./doc
@@ -15,7 +15,8 @@
 # with . for a space, where apdf would cut it),
 # so B3 in apdf opens the source there; a name defined in several files
 # goes to the one named last in its paragraph or table row, else gets no
-# link. All relative links stay relative in the PDF.
+# link. All relative links stay relative in the PDF. With -n, code spans
+# get no links to the source (for a manual, say).
 # Needs python3 with markdown-it-py, mdit-py-plugins and WeasyPrint; the
 # first run installs them with pip install --user, in ~/lib/python if there
 # is one (see ~/bin/guide). WeasyPrint needs the Pango library, e.g.
@@ -23,7 +24,9 @@
 # The canonical copy is ~/bin/md2pdf (see ~/bin/guide); projects using it keep
 # a copy in their bin/ (or tools/) dir, described by the README.md there.
 set -e
-usage() { echo 'usage: md2pdf [file.md | dir]...   or   md2pdf file.md file.pdf' >&2; exit 2; }
+usage() { echo 'usage: md2pdf [-n] [file.md | dir]...   or   md2pdf [-n] file.md file.pdf' >&2; exit 2; }
+srclinks=yes
+if [ "$1" = -n ]; then srclinks=no; shift; fi
 case $1 in -*) usage ;; esac
 # the (source, output) pairs, one per line
 pairs=$(mktemp)
@@ -83,7 +86,7 @@ if ! $py -c 'import weasyprint' >/dev/null 2>&1; then
 	$py -c 'import weasyprint' 2>&1 | tail -1 >&2
 	exit 1
 fi
-$py - "$pairs" <<'EOF'
+$py - "$pairs" $srclinks <<'EOF'
 import ast, html as htmlmod, os, re, subprocess, sys
 from urllib.parse import unquote
 from markdown_it import MarkdownIt
@@ -345,13 +348,14 @@ def rellinks(doc, pdfdir):
 			path, addr = re.match(r'([^:]*)(.*)$', unquote(target[len('file://'):]), re.S).groups()
 			p.links[i] = (kind, os.path.relpath(path, pdfdir) + addr, rect, box)
 
-def convert(src, out):
+def convert(src, out, linksrc):
 	out = os.path.abspath(out)
 	text = open(src, encoding='utf-8').read()
 	md = MarkdownIt('commonmark').enable(['table', 'strikethrough']).use(anchors_plugin, max_level=3, slug_func=slug)
 	toks = md.parse(text)
 	mddir = os.path.dirname(os.path.abspath(src))
-	srclinks(toks, Sources(mddir, os.path.dirname(out)))
+	if linksrc:
+		srclinks(toks, Sources(mddir, os.path.dirname(out)))
 	body = mdlinks(md.renderer.render(toks, md.options, {}))
 	css = CSS
 	extra = os.path.join(mddir, 'md2pdf.css')
@@ -378,7 +382,7 @@ def convert(src, out):
 def main():
 	lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
 	for src, out in zip(lines[0::2], lines[1::2]):
-		convert(src, out)
+		convert(src, out, sys.argv[2] == 'yes')
 
 main()
 EOF

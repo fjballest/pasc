@@ -1,3 +1,5 @@
+	- Only the design document links to the source: docs/build.sh makes the
+	  user guide's PDF with md2pdf -n, a new option, without those links.
 	- docs/design.md is up to date with the code, says who calls whom, and its
 	  PDF links the names of files, functions, classes and globals to the
 	  source, as acme addresses relative to the PDF, for B3 in apdf.
