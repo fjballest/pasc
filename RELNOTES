@@ -1,3 +1,6 @@
+	- bin/md2pdf is again a plain copy of ~/bin/md2pdf, without the option -n.
+	  It also links the names of attributes, and the PDF of the user guide
+	  has links to the source files it names.
 	- Only the design document links to the source: docs/build.sh makes the
 	  user guide's PDF with md2pdf -n, a new option, without those links.
 	- docs/design.md is up to date with the code, says who calls whom, and its

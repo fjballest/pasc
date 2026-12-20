@@ -124,8 +124,8 @@ prog.p --lexer--> tokens --parser--> AST --indent--> (indentation errors)
 * `compile_program` (`pasclib/compiler.py`) calls `check_indentation`
   (`pasclib/indent.py`), `Compiler.program`, then `structure_findings` and
   `anonymous_types` and, unless `-w`, `lint_program` (`pasclib/lint.py`). It
-  returns a `code.Program`, with its `warnings` sorted by position when
-  there are style warnings.
+  returns a `code.Program`, with its warnings (`Program.warnings`) sorted by
+  position when there are style warnings.
 * `Compiler.program` calls `Compiler.declarations` (and it,
   `Compiler.routine` for each routine), `Compiler.stmt` for the main body,
   and `Compiler.assemble`. Statements call `Compiler.expr` for their
@@ -804,8 +804,8 @@ add to it rather than change what is there.
 
 Values are trees made by `Describer.value`: `{a, s, t, k, ...}`
 with `k` one of `scalar`, `str`, `array` (`items` with index labels,
-`more`), `record` (`f`), `ptr` (`p`, and `st`: `nil`, `heap`,
-`dangling`, `mem` or `garbage`), `file`, or `bad`; `g` marks garbage.
+`more`), `record` (`f`), `ptr` (`p`, and `st`: `'nil'`, `'heap'`,
+`'dangling'`, `'mem'` or `'garbage'`), `file`, or `bad`; `g` marks garbage.
 Arrays are cut at `snapshot.MAXELEMS` elements and nesting at
 `snapshot.MAXDEPTH` levels.
 
@@ -979,12 +979,12 @@ python3 packaging/smoke_pascdb.py python3 pascdb.py tests/features/stack1.p
 * **Notes**: each change gets a note in `RELNOTES`, the newest first,
   indented by a tab.
 * **Documents**: `docs/build.sh` makes this document's and the user guide's
-  PDFs with `bin/md2pdf` (`bin/README.md`), the guide's with `-n`, as only
-  this document has links to the source. `docs/shots.py`
+  PDFs with `bin/md2pdf` (`bin/README.md`). `docs/shots.py`
   takes the pascdb captures in `docs/img/` (its `SHOTS`) of the programs in
   `docs/examples/`.
-* **Source links**: write the names of files and Python defs, classes and
-  globals in this document as code spans, and `bin/md2pdf` links them. Name
+* **Source links**: write the names of files and Python defs, classes,
+  attributes and globals in this document as code spans, and `bin/md2pdf`
+  links them, here and in the user guide. Name
   the file in the same paragraph or table row, or write `Class.method`. The
   JavaScript names and a few others are links written by hand, with their
   targets at the end of the Markdown file. Check the

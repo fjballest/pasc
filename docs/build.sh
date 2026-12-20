@@ -4,6 +4,6 @@
 set -e
 d=$(cd "$(dirname "$0")" && pwd)
 [ "$1" = -s ] && python3 "$d/shots.py"
-# only the design document has links to the source
-"$d/../bin/md2pdf" "$d/design.md" "$d/design.pdf"
-"$d/../bin/md2pdf" -n "$d/userguide.md" "$d/userguide.pdf"
+for f in design userguide; do
+	"$d/../bin/md2pdf" "$d/$f.md" "$d/$f.pdf"
+done
