@@ -1,0 +1,5 @@
+	- docs/design.md is up to date with the code, says who calls whom, and its
+	  PDF links the names of files, functions, classes and globals to the
+	  source, as acme addresses relative to the PDF, for B3 in apdf.
+	- bin/md2pdf, the copy of the script that makes the PDFs, was in
+	  packaging/docs; it is the current one, which makes those links.

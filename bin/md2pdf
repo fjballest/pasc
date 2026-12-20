@@ -1,0 +1,384 @@
+#!/bin/sh
+# md2pdf [file.md | dir]...	or	md2pdf file.md file.pdf
+#
+# make PDFs from Markdown: each file.md gives file.pdf next to it, and a dir
+# gives a PDF for each *.md in it. With no arguments, the .md files of ./doc
+# (the place for a project's documents), else of the current directory.
+# Each PDF starts with a table of contents of the ## and ### headings, with
+# links and page numbers, has page numbers at the foot, and the headings as
+# its outline (bookmarks). Links to x.md beside it go to x.pdf; images and
+# links are relative to the .md. A file md2pdf.css next to the .md files is
+# added to the style.
+# Code spans naming a file of the project (`util/ocr.py`, `pine/`) or a
+# Python def, class or global in it (`parse`, `Journal.monthdir`) link to
+# it as an acme address, relative to the PDF (../journal.py:/^def.parse[(]/,
+# with . for a space, where apdf would cut it),
+# so B3 in apdf opens the source there; a name defined in several files
+# goes to the one named last in its paragraph or table row, else gets no
+# link. All relative links stay relative in the PDF.
+# Needs python3 with markdown-it-py, mdit-py-plugins and WeasyPrint; the
+# first run installs them with pip install --user, in ~/lib/python if there
+# is one (see ~/bin/guide). WeasyPrint needs the Pango library, e.g.
+# MacPorts' or Homebrew's pango, built for this machine's CPU.
+# The canonical copy is ~/bin/md2pdf (see ~/bin/guide); projects using it keep
+# a copy in their bin/ (or tools/) dir, described by the README.md there.
+set -e
+usage() { echo 'usage: md2pdf [file.md | dir]...   or   md2pdf file.md file.pdf' >&2; exit 2; }
+case $1 in -*) usage ;; esac
+# the (source, output) pairs, one per line
+pairs=$(mktemp)
+trap 'rm -f "$pairs"' EXIT
+if [ $# -eq 2 ] && [ -f "$1" ] && case $2 in *.pdf) true ;; *) false ;; esac; then
+	printf '%s\n%s\n' "$1" "$2" >"$pairs"
+else
+	if [ $# -eq 0 ]; then
+		if [ -d doc ]; then set -- doc; else set -- .; fi
+	fi
+	for a in "$@"; do
+		if [ -d "$a" ]; then
+			for f in "$a"/*.md; do
+				[ -f "$f" ] && printf '%s\n%s\n' "$f" "${f%.md}.pdf" >>"$pairs"
+			done
+		elif [ -f "$a" ]; then
+			printf '%s\n%s\n' "$a" "${a%.*}.pdf" >>"$pairs"
+		else
+			echo "md2pdf: no $a" >&2; exit 1
+		fi
+	done
+fi
+[ -s "$pairs" ] || { echo "md2pdf: no .md files in $*" >&2; exit 1; }
+# the packages go in ~/lib/python, where there is one, not in ~/.local
+[ -d "$HOME/lib/python" ] && export PYTHONUSERBASE="${PYTHONUSERBASE:-$HOME/lib/python}"
+py=python3
+mods='markdown-it-py mdit-py-plugins weasyprint'
+# installed, whether or not WeasyPrint can load its libraries yet (see below)
+if ! $py -c 'import importlib.util as u, sys; sys.exit(not all(u.find_spec(m) for m in ("markdown_it", "mdit_py_plugins", "weasyprint")))' 2>/dev/null; then
+	echo "md2pdf: installing $mods (once)" >&2
+	$py -m pip -q --disable-pip-version-check install --user $mods ||
+		{ echo "md2pdf: install them with: $py -m pip install --user $mods" >&2; exit 1; }
+fi
+# WeasyPrint loads Pango and GObject at run time, and on macOS they are not
+# in the default library path.  Use the first of MacPorts, Homebrew or
+# /usr/local that has a Pango built for this machine: an x86_64 one in
+# /usr/local cannot be loaded by an arm64 Python.
+if [ "$(uname)" = Darwin ]; then
+	arch=$(uname -m)
+	libdir=
+	for d in /opt/local/lib /opt/homebrew/lib /usr/local/lib; do
+		l=$(ls "$d"/libpango-1.0*.dylib 2>/dev/null | head -1)
+		if [ -n "$l" ] && lipo -archs "$l" 2>/dev/null | grep -qw "$arch"; then
+			libdir=$d
+			break
+		fi
+	done
+	if [ -z "$libdir" ]; then
+		echo "md2pdf: no $arch Pango library in /opt/local/lib, /opt/homebrew/lib or /usr/local/lib" >&2
+		echo "md2pdf: install one with: sudo port install pango   (or: brew install pango)" >&2
+		exit 1
+	fi
+	export DYLD_FALLBACK_LIBRARY_PATH="$libdir${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+fi
+if ! $py -c 'import weasyprint' >/dev/null 2>&1; then
+	echo "md2pdf: WeasyPrint cannot load its libraries (Pango, GObject):" >&2
+	$py -c 'import weasyprint' 2>&1 | tail -1 >&2
+	exit 1
+fi
+$py - "$pairs" <<'EOF'
+import ast, html as htmlmod, os, re, subprocess, sys
+from urllib.parse import unquote
+from markdown_it import MarkdownIt
+from weasyprint import HTML
+from mdit_py_plugins.anchors import anchors_plugin
+from markdown_it.token import Token
+
+# directories whose Python is not looked into for names
+SKIPDIRS = {'tests', 'build', 'dist', '__pycache__'}
+
+
+def slug(title):
+	"""GitHub's heading anchors, so the links in the guide work."""
+	s = title.strip().lower()
+	s = re.sub(r'[^\w\- ]', '', s)
+	return s.replace(' ', '-')
+
+CSS = """
+@page { size: A4; margin: 18mm 16mm;
+	@bottom-center { content: counter(page); font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; font-size: 9pt; color: #666; } }
+body { font-family: "DejaVu Sans", "Helvetica Neue", Arial, sans-serif; font-size: 10.5pt;
+	line-height: 1.45; color: #1a1a1a; }
+h1 { font-size: 22pt; border-bottom: 2px solid #345; padding-bottom: 4px; }
+h2 { font-size: 15pt; color: #234; border-bottom: 1px solid #bbb; margin-top: 1.6em;
+	page-break-after: avoid; }
+h3 { font-size: 12pt; color: #234; page-break-after: avoid; }
+code { font-family: "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 9.5pt;
+	background: #f2f2f2; padding: 0 2px; }
+pre { background: #f2f2f2; border-left: 3px solid #567; padding: 6px 10px;
+	white-space: pre-wrap; page-break-inside: avoid; tab-size: 4; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; margin: 0.8em 0; page-break-inside: avoid; }
+th, td { border: 1px solid #bbb; padding: 4px 8px; text-align: left; vertical-align: top; }
+th { background: #e8ecf0; }
+a { color: #1a4f8a; text-decoration: none; }
+hr { border: none; border-top: 1px solid #ccc; margin: 1.5em 0; }
+li { margin: 0.2em 0; }
+img { max-width: 100%; border: 1px solid #ccc; }
+figure, p:has(> img) { page-break-inside: avoid; }
+nav.toc { page-break-after: always; }
+nav.toc h2 { border: none; margin-top: 1em; bookmark-level: none; }
+h4, h5, h6 { bookmark-level: none; }
+nav.toc ul { list-style: none; padding: 0; margin: 0; }
+nav.toc li { margin: 0.15em 0; }
+nav.toc li.l3 { padding-left: 1.6em; font-size: 9.5pt; }
+nav.toc li.l2 { margin-top: 0.45em; font-weight: bold; }
+nav.toc a { color: #1a1a1a; }
+nav.toc a::after { content: leader('.') target-counter(attr(href), page); }
+nav.toc code { background: none; padding: 0; }
+"""
+
+def headings(md, text):
+	"""The ## and ### headings, as (level, id, html, plain text)."""
+	toks = md.parse(text)
+	hs = []
+	for i, t in enumerate(toks):
+		if t.type == 'heading_open' and t.tag in ('h2', 'h3'):
+			inl = toks[i + 1]
+			plain = ''.join(c.content for c in inl.children if c.type in ('text', 'code_inline'))
+			hs.append((int(t.tag[1]), t.attrGet('id'), md.renderer.render(inl.children, md.options, {}), plain))
+	return hs
+
+def toc_html(hs):
+	"""WeasyPrint fills in each entry's page number (target-counter in the CSS)."""
+	items = []
+	for lvl, hid, h, _ in hs:
+		items.append('<li class="l%d"><a href="#%s">%s</a></li>'
+			% (lvl, hid, h))
+	return '<nav class="toc"><h2>Contents</h2><ul>%s</ul></nav>' % ''.join(items)
+
+def mdlinks(body):
+	"""Links to x.md in the same directory go to x.pdf, made next to it."""
+	return re.sub(r'href="(?![a-z]+:|#)([^"#/]*)\.md(#[^"]*)?"', r'href="\1.pdf\2"', body)
+
+def gittop(d):
+	"""The top of the git repo holding directory d, else d."""
+	p = subprocess.run(['git', '-C', d, 'rev-parse', '--show-toplevel'],
+		capture_output=True, text=True)
+	return p.stdout.strip() if p.returncode == 0 else d
+
+def definitions(top):
+	"""The defs, classes, methods (Class.name) and globals of the *.py under
+	top, as name -> [(file relative to top, acme address)], in file order,
+	and the bases of each class, as name -> [names]."""
+	defs = {}
+	bases = {}
+	def add(name, f, addr):
+		defs.setdefault(name, []).append((f, addr))
+	for dp, dns, fns in os.walk(top):
+		dns[:] = sorted(d for d in dns if d not in SKIPDIRS and d[0] != '.')
+		for fn in sorted(f for f in fns if f.endswith('.py')):
+			f = os.path.relpath(os.path.join(dp, fn), top)
+			with open(os.path.join(dp, fn), encoding='utf-8') as fd:
+				try:
+					tree = ast.parse(fd.read())
+				except (SyntaxError, ValueError) as e:
+					print('md2pdf: %s: %s, no links to it' % (f, e), file=sys.stderr)
+					continue
+			for d in tree.body:
+				if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef)):
+					add(d.name, f, '/^def.%s[(]/' % d.name)
+				elif isinstance(d, ast.ClassDef):
+					add(d.name, f, '/^class.%s[(:]/' % d.name)
+					bases[d.name] = [b.id for b in d.bases if isinstance(b, ast.Name)]
+					for m in d.body:
+						if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+							addr = '/^class.%s[(:]/+/def.%s[(]/' % (d.name, m.name)
+							add(d.name + '.' + m.name, f, addr)
+							add(m.name, f, addr)
+				elif isinstance(d, ast.Assign):
+					for t in d.targets:
+						if isinstance(t, ast.Name):
+							add(t.id, f, '/^%s.=/' % t.id)
+	return defs, bases
+
+def dirsof(ctx):
+	"""The directories of the files of a context, the last named first."""
+	return [p if os.path.isdir(p) else os.path.dirname(p) for k, p in reversed(ctx) if k == 'file']
+
+class Sources:
+	"""Where the code spans of a document point to in its project."""
+
+	def __init__(self, mddir, pdfdir):
+		self.top = gittop(mddir)
+		self.mddir = mddir
+		self.pdfdir = pdfdir
+		self.defs, self.bases = definitions(self.top)
+
+	def target(self, path, addr=''):
+		"""The link to path (absolute) and address, relative to the PDF's directory."""
+		t = os.path.relpath(path, self.pdfdir)
+		if '/' not in t:
+			t = './' + t
+		if addr:
+			t += ':' + addr.replace(' ', '.')	# apdf cuts a link at a space
+		return t
+
+	def file(self, s, dirs):
+		"""The file or directory s names (as path or path:address) as
+		(path, address), looking in the directories dirs too, else None."""
+		m = re.match(r'([\w./-]*[\w/])(?::([0-9]+|/.+/))?$', s)
+		if not m or m.group(1) in ('.', '..'):
+			return None
+		for d in [self.mddir, self.top] + dirs:
+			p = os.path.normpath(os.path.join(d, m.group(1)))
+			if os.path.exists(p) and p.startswith(self.top + os.sep):
+				return p, m.group(2) or ''
+		return None
+
+	def context(self, spans):
+		"""The files and classes the code spans of a paragraph or table
+		row name, as ('file', path) and ('class', name), in their order."""
+		ctx = []
+		for s in spans:
+			f = self.file(s, dirsof(ctx))
+			cls = s.split('.')[0]
+			if f:
+				ctx.append(('file', f[0]))
+			elif '/^class.%s[(:]/' % cls in [a for _, a in self.defs.get(cls, [])]:
+				ctx.append(('class', cls))
+		return ctx
+
+	def method(self, cls, name):
+		"""The (path, address) of the method name of class cls or of its
+		bases, else None."""
+		seen = set()
+		todo = [cls]
+		while todo:
+			c = todo.pop(0)
+			for f, addr in self.defs.get(c + '.' + name, []):
+				return os.path.join(self.top, f), addr
+			seen.add(c)
+			todo += [b for b in self.bases.get(c, []) if b not in seen]
+		return None
+
+	def name(self, s, ctx):
+		"""The (path, address) of the def, class or global s names, else None.
+		Class.name is a method, module.name a def in module.py. A plain name
+		is looked for in the files and classes of the context ctx, when it
+		has some, else it is a def, class or global of one file only."""
+		m = re.match(r'([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?(?:\(\))?$', s)
+		if not m:
+			return None
+		name = m.group(1)
+		if m.group(2):
+			name = m.group(2)
+			d = self.method(m.group(1), name)
+			if d:
+				return d
+			for f, addr in self.defs.get(name, []):
+				if os.path.basename(f) == m.group(1) + '.py':
+					return os.path.join(self.top, f), addr
+		ds = [(os.path.join(self.top, f), addr) for f, addr in self.defs.get(name, [])]
+		for k, c in ctx:
+			if k == 'class':
+				d = self.method(c, name)
+				if d:
+					return d
+			for f, addr in ds:
+				if k == 'file' and f == c:
+					return f, addr
+		# out of context, a lowercase word (a setting, a file of ~/lib) is
+		# taken for a name only when written as a call: name()
+		if ctx or (s.islower() and not s.endswith('()')):
+			return None
+		ds = [(f, addr) for f, addr in ds if '+' not in addr]	# no methods
+		if ds and len({f for f, _ in ds}) == 1:
+			return ds[0]
+		return None
+
+	def link(self, children, ctx):
+		"""children with links on the code spans naming sources, in the
+		paragraph or table row whose context is ctx."""
+		out = []
+		depth = 0
+		for c in children:
+			if c.type == 'link_open':
+				depth += 1
+			elif c.type == 'link_close':
+				depth -= 1
+			if c.type != 'code_inline' or depth > 0:
+				out.append(c)
+				continue
+			d = self.file(c.content, dirsof(ctx)) or self.name(c.content, ctx)
+			if d:
+				out.append(Token('link_open', 'a', 1, attrs={'href': self.target(*d)}))
+				out += [c, Token('link_close', 'a', -1)]
+			else:
+				out.append(c)
+		return out
+
+def srclinks(toks, srcs):
+	"""Links on the code spans of toks naming sources, but in headings.
+	The cells of a table row go together, as a paragraph does."""
+	blocks = []
+	intr = False
+	for i, t in enumerate(toks):
+		if t.type == 'tr_open':
+			intr = True
+			blocks.append([])
+		elif t.type == 'tr_close':
+			intr = False
+		elif t.type == 'inline' and toks[i - 1].type != 'heading_open':
+			if not intr:
+				blocks.append([])
+			blocks[-1].append(t)
+	for b in blocks:
+		spans = [c.content for t in b for c in t.children if c.type == 'code_inline']
+		ctx = srcs.context(spans)
+		for t in b:
+			t.children = srcs.link(t.children, ctx)
+def rellinks(doc, pdfdir):
+	"""WeasyPrint makes relative links absolute (file:///...): make them
+	relative to the PDF again, so they work wherever the tree goes."""
+	for p in doc.pages:
+		for i, (kind, target, rect, box) in enumerate(p.links):
+			if kind != 'external' or not target.startswith('file://'):
+				continue
+			path, addr = re.match(r'([^:]*)(.*)$', unquote(target[len('file://'):]), re.S).groups()
+			p.links[i] = (kind, os.path.relpath(path, pdfdir) + addr, rect, box)
+
+def convert(src, out):
+	out = os.path.abspath(out)
+	text = open(src, encoding='utf-8').read()
+	md = MarkdownIt('commonmark').enable(['table', 'strikethrough']).use(anchors_plugin, max_level=3, slug_func=slug)
+	toks = md.parse(text)
+	mddir = os.path.dirname(os.path.abspath(src))
+	srclinks(toks, Sources(mddir, os.path.dirname(out)))
+	body = mdlinks(md.renderer.render(toks, md.options, {}))
+	css = CSS
+	extra = os.path.join(mddir, 'md2pdf.css')
+	if os.path.exists(extra):
+		css += open(extra, encoding='utf-8').read()
+	hs = headings(md, text)
+	m = re.search(r'^#\s+(.+)$', text, re.M)
+	title = m.group(1).strip() if m else os.path.basename(src)
+	if hs:
+		# the contents go after the title and its introduction, before the first ##
+		i = body.find('<h2')
+		if i < 0:
+			i = 0
+		body = body[:i] + toc_html(hs) + body[i:]
+	html = ('<!doctype html><html><head><meta charset="utf-8">'
+		'<title>%s</title><style>%s</style></head><body>%s</body></html>'
+		% (htmlmod.escape(title), css, body))
+	# relative links and images are relative to the Markdown file
+	doc = HTML(string=html, base_url=mddir + '/').render()
+	rellinks(doc, os.path.dirname(out))
+	doc.write_pdf(out)
+	print(os.path.relpath(out))
+
+def main():
+	lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
+	for src, out in zip(lines[0::2], lines[1::2]):
+		convert(src, out)
+
+main()
+EOF
